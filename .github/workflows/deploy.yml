@@ -1,0 +1,75 @@
+name: Сборка и выкладка
+
+# Конструктор уже публикуется из ветки `gh-pages` этого же репозитория,
+# поэтому токены не нужны: хватает штатного GITHUB_TOKEN.
+# Сборка проверяется на каждый push и pull request.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-configurator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Сборка
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Зависимости
+        run: npm ci
+
+      # В package.json сборка = `tsc --noEmit && vite build`.
+      # Если типы поедут, упадёт здесь — это и есть проверка.
+      - name: Сборка
+        run: npm run build
+
+      - name: Проверить, что текст попал в HTML
+        run: |
+          set -e
+          grep -q 'Конструктор встроенного шкафа' dist/index.html || { echo "::error::В index.html нет h1"; exit 1; }
+          grep -q 'rel="canonical"' dist/index.html || { echo "::error::В index.html нет canonical"; exit 1; }
+          grep -q 'application/ld+json' dist/index.html || { echo "::error::В index.html нет JSON-LD"; exit 1; }
+          echo "h1, canonical и JSON-LD в собранной странице на месте"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+  deploy:
+    name: Выкладка в gh-pages
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Записать gh-pages
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cd dist
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Выкладка конструктора ${GITHUB_SHA::7}"
+          git push --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
